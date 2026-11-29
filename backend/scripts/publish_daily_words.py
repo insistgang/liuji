@@ -20,33 +20,76 @@ PREFIX = 'chore: 发布每日英语词表 '
 
 TRANSPORT_ERRORS = ('Connection closed', 'Could not read from remote repository',
                     'Connection timed out', 'Connection refused', 'Permission denied (publickey)',
-                    'ssh: connect to host', 'port 22')
+                    'ssh: connect to host', 'port 22', 'port 443', 'SSL_ERROR_SYSCALL',
+                    'Could not resolve host', 'early EOF', 'kex_exchange_identification')
+
+# 推送通道优先级：SSH over 443 → SSH 22 → HTTPS。
+# 本机网络下 github.com:443 与 22 端口都会被中间设备拦截，ssh.github.com:443 最稳；
+# 而 launchd 环境默认不带代理变量，所以必须显式指定 ssh.github.com 而不是依赖 remote 配置。
+SSH_443_URL = 'ssh://git@ssh.github.com:443/insistgang/liuji.git'
+SSH_22_URL = 'git@github.com:insistgang/liuji.git'
+HTTPS_URL = 'https://github.com/insistgang/liuji.git'
+
+SSH_443_CMD = ('ssh -o BatchMode=yes -o ConnectTimeout=15 -p 443 '
+               '-o HostName=ssh.github.com')
+SSH_22_CMD = 'ssh -o BatchMode=yes -o ConnectTimeout=15'
 
 
 def _exec(prefix: list[str], args: tuple[str, ...]) -> str:
+    env = {**os.environ, 'GIT_TERMINAL_PROMPT': '0'}
     result = subprocess.run(['git', '-c', 'core.quotePath=false', *prefix, *args],
-                            cwd=PROJECT, text=True, capture_output=True, timeout=180,
-                            env={**os.environ, 'GIT_TERMINAL_PROMPT': '0',
-                                 'GIT_SSH_COMMAND': 'ssh -o BatchMode=yes -o ConnectTimeout=15'})
+                            cwd=PROJECT, text=True, capture_output=True, timeout=180, env=env)
     if result.returncode:
         raise RuntimeError(result.stderr.strip() or result.stdout.strip())
     return result.stdout.strip()
 
 
-def git(*args: str, network: bool = False) -> str:
-    """默认沿用项目原有的 SSH 通道；网络操作遇传输层故障时回退 HTTPS（gh 凭据）。
+def _is_transport_error(error: RuntimeError) -> bool:
+    text = str(error)
+    return any(hint in text for hint in TRANSPORT_ERRORS) or text.startswith('fatal: remote error')
 
-    SSH 22 端口在部分网络下会被中间设备拒绝，此时 HTTPS 443 仍可用。
+
+def _network_prefix(url: str, ssh_cmd: str) -> list[str]:
+    """构造把 origin 远端改写到指定 URL 的 git -c 参数。"""
+    return [
+        '-c', f'url.{url}.insteadOf=origin',
+        '-c', f'url.{url}.insteadOf={HTTPS_URL}',
+        '-c', f'url.{url}.insteadOf={SSH_443_URL}',
+        '-c', f'url.{url}.insteadOf={SSH_22_URL}',
+        '-c', f'core.sshCommand={ssh_cmd}',
+    ]
+
+
+def git(*args: str, network: bool = False) -> str:
+    """网络命令按「SSH 443 → SSH 22 → HTTPS」依次回退。
+
+    本机实测：github.com:443 被代理拦截（SSL_ERROR_SYSCALL）、
+    22 端口 banner 超时，而 ssh.github.com:443 稳定可用。
     只对 fetch/push 这类网络命令回退，本地命令失败一律按原样抛错。
     """
-    try:
-        return _exec(['-c', 'url.git@github.com:.insteadOf=https://github.com/'], args)
-    except RuntimeError as error:
-        if not network or not any(hint in str(error) for hint in TRANSPORT_ERRORS):
-            raise
-        print(f'SSH 通道不可用（{str(error).splitlines()[0]}），回退 HTTPS 重试。',
-              file=sys.stderr, flush=True)
+    if not network:
         return _exec([], args)
+
+    # 第一级：SSH over 443
+    try:
+        return _exec(_network_prefix(SSH_443_URL, SSH_443_CMD), args)
+    except RuntimeError as error:
+        if not _is_transport_error(error):
+            raise
+        print(f'SSH 443 通道不可用（{str(error).splitlines()[0]}），回退 SSH 22 重试。',
+              file=sys.stderr, flush=True)
+
+    # 第二级：SSH 22
+    try:
+        return _exec(_network_prefix(SSH_22_URL, SSH_22_CMD), args)
+    except RuntimeError as error:
+        if not _is_transport_error(error):
+            raise
+        print(f'SSH 22 通道不可用（{str(error).splitlines()[0]}），回退 HTTPS 重试。',
+              file=sys.stderr, flush=True)
+
+    # 第三级：HTTPS
+    return _exec([], args)
 
 
 
