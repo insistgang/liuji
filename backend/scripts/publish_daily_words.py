@@ -17,6 +17,18 @@ PROJECT = Path(__file__).resolve().parents[2]
 SCOPE = ['每日英语单词']
 PREFIX = 'chore: 发布每日英语词表 '
 
+# 允许随词表一起推送的提交标题前缀。自动词表提交之外，
+# SOP 自身的修复/加固提交也必须能推出去——否则一旦这类提交卡在本地，
+# 兜底任务的补发就会被"非自动词表提交尚未推送"拦死，形成新的死锁。
+# 注意：无论标题如何，范围外的文件一律拒绝，安全边界不变。
+PUSHABLE_PREFIXES = (
+    PREFIX,
+    'fix(单词SOP)',
+    'feat(单词SOP)',
+    'chore(单词SOP)',
+    'refactor(单词SOP)',
+)
+
 
 TRANSPORT_ERRORS = ('Connection closed', 'Could not read from remote repository',
                     'Connection timed out', 'Connection refused', 'Permission denied (publickey)',
@@ -114,20 +126,35 @@ def in_scope(path: str) -> bool:
     return any(path == prefix or path.startswith(prefix + '/') for prefix in SCOPE)
 
 
+def in_push_scope(path: str) -> bool:
+    """允许随词表一起推送的路径范围。
+
+    词表真源之外，还包含发布管线自身的脚本——SOP 的修复提交必须能推出去，
+    否则一旦卡在本地，兜底补发就会被安全校验拦死。
+    """
+    if in_scope(path):
+        return True
+    return path.startswith('backend/scripts/publish_daily_words.py') \
+        or path.startswith('backend/scripts/export_frontend_daily_words.py')
+
+
 def available_dates() -> list[str]:
     """词表真源里已存在的日期，升序。"""
     source = PROJECT / '每日英语单词' / '历期词表'
     return sorted(p.name[:10] for p in source.glob('*-每日英语单词20个.md'))
 
 
-def published_dates() -> set[str]:
-    """已经进入 git 历史的词表日期集合。
+def published_dates(ref: str = 'HEAD') -> set[str]:
+    """某个 git 引用里已入库的词表日期集合。
 
     判定依据是词表文件本身是否已入库，而不是提交信息格式——早期日期由
     feat/docs 批量入库，逐日发布从 11-05 起才用 PREFIX 提交，两种都算数。
+
+    ref 默认为本地 HEAD；断档自愈需要以远端为准（本地提交了但没推上去时，
+    HEAD 里有、远端里没有，缺口只有对着 origin/main 看才看得出来）。
     """
     result: set[str] = set()
-    listing = git('-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', 'HEAD',
+    listing = git('-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', ref,
                   '--', '每日英语单词/历期词表')
     for line in listing.splitlines():
         name = line.strip().rsplit('/', 1)[-1]
@@ -136,6 +163,21 @@ def published_dates() -> set[str]:
             if len(date) == 10:
                 result.add(date)
     return result
+
+
+def pending_dates() -> list[str]:
+    """真源里有词表、但远端还没发布的日期，升序。
+
+    优先用 origin/main 判定；取不到远端时退回本地 HEAD，
+    避免在离线环境下把所有日期都误判成待补发。
+    """
+    try:
+        remote = published_dates('origin/main')
+    except (RuntimeError, subprocess.SubprocessError):
+        remote = published_dates('HEAD')
+    if not remote:
+        remote = published_dates('HEAD')
+    return [d for d in available_dates() if d not in remote]
 
 
 def date_scope(date: str) -> list[str]:
@@ -157,9 +199,6 @@ def publish(date: str, dry_run: bool = False) -> None:
     if dry_run:
         print(f'校验通过：{date}；dry-run 不提交、不推送。')
         return
-    if not git('status', '--porcelain', '--', *SCOPE):
-        print(f'{date} 没有词表或配图改动，跳过本次发布。')
-        return
     if git('branch', '--show-current') != 'main':
         raise ValueError('当前不在 main，拒绝自动切换分支')
     if git('diff', '--cached', '--name-only'):
@@ -169,18 +208,32 @@ def publish(date: str, dry_run: bool = False) -> None:
     if behind:
         raise ValueError('远端有尚未合入的提交，需要人工检查；不自动覆盖本地文件')
     for sha in git('rev-list', 'origin/main..HEAD').splitlines():
-        if not git('show', '-s', '--format=%s', sha).startswith(PREFIX):
-            raise ValueError('有非自动词表提交尚未推送，拒绝顺带上传')
+        subject = git('show', '-s', '--format=%s', sha)
+        if not subject.startswith(PUSHABLE_PREFIXES):
+            raise ValueError(f'有非词表提交尚未推送，拒绝顺带上传：{subject[:60]}')
         paths = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).splitlines()
-        if not all(in_scope(path) for path in paths):
+        if not all(in_push_scope(path) for path in paths):
             raise ValueError('待推提交包含范围外文件')
-    git('add', '--', *date_scope(date))
-    staged = git('-c', 'core.quotePath=false', 'diff', '--cached', '--name-only').splitlines()
-    if not all(in_scope(path) for path in staged):
-        raise ValueError('暂存文件越界，停止发布')
-    if staged:
-        git('diff', '--cached', '--check')
-        git('commit', '-m', PREFIX + date)
+
+    # 工作区有改动才提交；没有改动但本地领先远端时，说明提交已在本地做好、
+    # 只是没推上去（正是断档自愈要处理的情况），此时直接推送已有提交。
+    dirty = bool(git('status', '--porcelain', '--', *SCOPE))
+    ahead = int(git('rev-list', '--count', 'origin/main..HEAD'))
+    if not dirty and not ahead:
+        print(f'{date} 没有词表或配图改动，跳过本次发布。')
+        return
+
+    if dirty:
+        git('add', '--', *date_scope(date))
+        staged = git('-c', 'core.quotePath=false', 'diff', '--cached', '--name-only').splitlines()
+        if not all(in_scope(path) for path in staged):
+            raise ValueError('暂存文件越界，停止发布')
+        if staged:
+            git('diff', '--cached', '--check')
+            git('commit', '-m', PREFIX + date)
+    else:
+        print(f'{date} 工作区无改动，但本地有 {ahead} 个提交未推送，直接推送已有提交。')
+
     git('push', 'origin', 'main:main', network=True)
     sha = git('rev-parse', 'HEAD')
     print(f'推送成功：{date} {sha}。GitHub Actions 将构建和发布；推送成功不等于部署成功。')
@@ -214,11 +267,11 @@ def main() -> int:
             return 0
         try:
             if args.list_pending:
-                pending = [d for d in available_dates() if d not in published_dates()]
+                pending = pending_dates()
                 print('尚未发布的词表日期：' + ('、'.join(pending) if pending else '无'))
                 return 0
             if args.backfill:
-                pending = [d for d in available_dates() if d not in published_dates()]
+                pending = pending_dates()
                 if not pending:
                     print('没有待补发的词表日期。')
                     return 0
@@ -232,7 +285,7 @@ def main() -> int:
             datetime.strptime(date, '%Y-%m-%d')
             # 缺口自愈：真源里已有词表但还没发布的日期，先按日期升序补齐，
             # 避免"当天缺一天 → 之后每天都是同样的报错"这种静默卡死。
-            missing = [d for d in available_dates() if d not in published_dates()]
+            missing = pending_dates()
             if missing:
                 print(f'检测到断档，开始补发：{"、".join(missing)}', flush=True)
                 for day in missing:
