@@ -71,6 +71,42 @@ def in_scope(path: str) -> bool:
     return any(path == prefix or path.startswith(prefix + '/') for prefix in SCOPE)
 
 
+def available_dates() -> list[str]:
+    """词表真源里已存在的日期，升序。"""
+    source = PROJECT / '每日英语单词' / '历期词表'
+    return sorted(p.name[:10] for p in source.glob('*-每日英语单词20个.md'))
+
+
+def published_dates() -> set[str]:
+    """已经进入 git 历史的词表日期集合。
+
+    判定依据是词表文件本身是否已入库，而不是提交信息格式——早期日期由
+    feat/docs 批量入库，逐日发布从 11-05 起才用 PREFIX 提交，两种都算数。
+    """
+    result: set[str] = set()
+    listing = git('-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', 'HEAD',
+                  '--', '每日英语单词/历期词表')
+    for line in listing.splitlines():
+        name = line.strip().rsplit('/', 1)[-1]
+        if name.endswith('-每日英语单词20个.md'):
+            date = name[:10]
+            if len(date) == 10:
+                result.add(date)
+    return result
+
+
+def date_scope(date: str) -> list[str]:
+    """提交范围：当期词表 + 当期配图 + 两份累积索引。
+
+    累积索引（复习窗口、已推荐索引）必须随任一期一起提交，
+    否则前台与真源会脱节；但配图目录整体纳入，保证当期新图不漏。
+    """
+    return [f'{SCOPE[0]}/历期词表/{date}-每日英语单词20个.md',
+            f'{SCOPE[0]}/场景配图/',
+            f'{SCOPE[0]}/每日20词-复习窗口.md',
+            f'{SCOPE[0]}/已推荐单词索引.md']
+
+
 def publish(date: str, dry_run: bool = False) -> None:
     validate(date)
     subprocess.run([sys.executable, str(PROJECT / 'backend/scripts/export_frontend_daily_words.py')],
@@ -95,7 +131,7 @@ def publish(date: str, dry_run: bool = False) -> None:
         paths = git('diff-tree', '--no-commit-id', '--name-only', '-r', sha).splitlines()
         if not all(in_scope(path) for path in paths):
             raise ValueError('待推提交包含范围外文件')
-    git('add', '--', *SCOPE)
+    git('add', '--', *date_scope(date))
     staged = git('-c', 'core.quotePath=false', 'diff', '--cached', '--name-only').splitlines()
     if not all(in_scope(path) for path in staged):
         raise ValueError('暂存文件越界，停止发布')
@@ -112,10 +148,15 @@ def main() -> int:
     parser.add_argument('--now', action='store_true', help='忽略11点时间限制，手动发布')
     parser.add_argument('--dry-run', action='store_true')
     parser.add_argument('--date', help='明确指定已有词表日期，用于手动校验或补发')
+    parser.add_argument('--backfill', action='store_true',
+                        help='补发所有尚未发布的词表日期（按日期升序逐日提交推送）')
+    parser.add_argument('--list-pending', action='store_true',
+                        help='只列出尚未发布的词表日期，不做任何写入')
     args = parser.parse_args()
     now = datetime.now().astimezone()
     print(now.isoformat(timespec='seconds'), flush=True)
-    if not args.now and not args.dry_run and not args.date and now.hour < 11:
+    if not args.now and not args.dry_run and not args.date and not args.backfill \
+            and not args.list_pending and now.hour < 11:
         print('尚未到本机时间11点，跳过。')
         return 0
     state_dir = PROJECT / '.git/daily-publish'
@@ -129,8 +170,28 @@ def main() -> int:
             print('已有发布进程，跳过。')
             return 0
         try:
+            if args.list_pending:
+                pending = [d for d in available_dates() if d not in published_dates()]
+                print('尚未发布的词表日期：' + ('、'.join(pending) if pending else '无'))
+                return 0
+            if args.backfill:
+                pending = [d for d in available_dates() if d not in published_dates()]
+                if not pending:
+                    print('没有待补发的词表日期。')
+                    return 0
+                print(f'开始补发 {len(pending)} 个日期：{"、".join(pending)}', flush=True)
+                for day in pending:
+                    print(f'--- 补发 {day} ---', flush=True)
+                    publish(day, args.dry_run)
+                print(f'补发完成：{"、".join(pending)}', flush=True)
+                return 0
             date = args.date or now.date().isoformat()
             datetime.strptime(date, '%Y-%m-%d')
+            # 缺口体检：真源里已有词表但还没发布的日期，明确报出来，
+            # 避免"当天缺一天 → 之后每天都是同样的报错"这种静默卡死。
+            missing = [d for d in available_dates() if d not in published_dates()]
+            if missing:
+                print(f'提示：以下日期的词表尚未发布：{"、".join(missing)}。', flush=True)
             publish(date, args.dry_run)
             if not args.dry_run:
                 (state_dir / 'last-success.json').write_text(json.dumps({
