@@ -230,11 +230,18 @@ def main() -> int:
                 return 0
             date = args.date or now.date().isoformat()
             datetime.strptime(date, '%Y-%m-%d')
-            # 缺口体检：真源里已有词表但还没发布的日期，明确报出来，
+            # 缺口自愈：真源里已有词表但还没发布的日期，先按日期升序补齐，
             # 避免"当天缺一天 → 之后每天都是同样的报错"这种静默卡死。
             missing = [d for d in available_dates() if d not in published_dates()]
             if missing:
-                print(f'提示：以下日期的词表尚未发布：{"、".join(missing)}。', flush=True)
+                print(f'检测到断档，开始补发：{"、".join(missing)}', flush=True)
+                for day in missing:
+                    print(f'--- 补发 {day} ---', flush=True)
+                    try:
+                        publish(day, args.dry_run)
+                    except (ValueError, RuntimeError, subprocess.SubprocessError) as error:
+                        # 单日补发失败不阻断后续日期与当天发布
+                        print(f'补发 {day} 失败：{error}', file=sys.stderr, flush=True)
             publish(date, args.dry_run)
             if not args.dry_run:
                 (state_dir / 'last-success.json').write_text(json.dumps({
