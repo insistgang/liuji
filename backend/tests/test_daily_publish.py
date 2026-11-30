@@ -66,6 +66,7 @@ class DailyPublishTests(unittest.TestCase):
             (source / '场景配图').mkdir()
             (source / '场景配图/a.png').write_bytes(b'image')
             (source / '每日20词-复习窗口.md').write_text('window', encoding='utf-8')
+            (source / '已推荐单词索引.md').write_text('index', encoding='utf-8')
             content = '# Lesson\n![scene](../场景配图/a.png)\n## 职场\n'
             content += '\n'.join(f'**{i}. word{i}** /test/ n. test\n> Example' for i in range(1, 21))
             (source / '历期词表/2026-11-05-每日英语单词20个.md').write_text(content, encoding='utf-8')
