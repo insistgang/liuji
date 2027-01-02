@@ -1,0 +1,10 @@
+[Unit]
+Description=Run CET-6 Daily 20-Word Generator at 08:40 Beijing Time
+
+[Timer]
+OnCalendar=*-*-* 08:40:00
+Persistent=false
+Unit=cet6-daily.service
+
+[Install]
+WantedBy=timers.target

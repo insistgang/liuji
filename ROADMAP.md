@@ -1,5 +1,13 @@
 # 当前状态与待办
 
+## 六级每日任务迁移至阿里云
+
+- 2027-01-02 22:48，**已完成阿里云正式部署与全链路联调，定时任务已切换为每天 08:40 自动执行**：
+  - 安装 `@tencent-ai/codebuddy-code@2.191.1`（独立用户 `cet6-cloud`，凭据隔离在 `/etc/cet6-cloud/secrets.env` `0600`），启用 `cet6-daily.timer`（每天北京时间 08:40 触发，跑完即退占 0 MB 常驻内存）。
+  - 优化项：① 改为 `--filter=blob:none` 浅克隆 + Git plumbing 单仓库 SSH Deploy Key 直推（免 PAT，仓库仅占 2.7 MB、无需下载 180 MB 历史配图）；② 兼容模型外层 JSON 代码围栏与国内站 `deepseek-v4.1-flash-free`（实测 0 积分）；③ 移除国内版不兼容的 `--agent minimal` 参数；④ 生图接口支持 `LIUJI_IMAGE_BASE_URL` 并按 `cet6-scene-memory` 优化 16:9 提示词；⑤ 新增全自动单次运行入口 `backend/scripts/cet6_daily_run.py` 与 `deploy/aliyun/` 部署配置。
+  - 实测通过：`check`（70 期 / 1,400 词）、`systemctl start cet6-daily.service`（当日幂等跳过）、CodeBuddy 实测探针（`deepseek-v4.1-flash`, `credits: 0`）、Flare 生图鉴权（`gpt-image-2.5-flare` 可用），58 项云端单测 + 7 项导出发布单测全绿。Mac 端 `com.insistgang.liuji.daily-publish` 已停用，需在 WorkBuddy App 内关闭旧的 08:40 任务以防双写。
+- 2027-01-01 01:26，已完成历史回放与隔离演练（阿里云 Python 3.10 隔离测试 56 项通过）。[迁移与回滚手册](goals/20270101-cet6-cloud.md)
+
 ## 每天 11 点发布
 
 - 目标与边界见 [施工清单](goals/20261105-daily-word-publish.md)。

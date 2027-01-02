@@ -84,6 +84,17 @@ cp dist/index.html dist/404.html
 - 2026-10-24 原始自动任务未落盘，该期文件标记为“补录”，不冒充原始运行产物。
 - “完整学习资料”使用 `frontend/src/components/Markdown.tsx` 渲染标题、表格、列表、引用、链接、图片和折叠答案，不再直接展示原始 Markdown 文本。
 
+## 六级课件的云端单次核验
+
+当前正式生成入口仍是 Mac 上的 WorkBuddy，计划每天北京时间 08:40 生成。原有 11:00 发布补检继续保留。云端适配程序位于 `backend/scripts/cet6_cloud.py`，分步运行，不会注册后台任务。平时核对只需 Python 3.10+ 标准库，使用 GitHub 公开主分支及实际网站。
+
+```bash
+python3 -B backend/scripts/cet6_cloud.py check --date 2026-12-31 --checkout .
+python3 -B backend/scripts/cet6_cloud.py verify --date 2026-12-31
+```
+
+`check` 返回仓库状态，只有 `verify` 比较已上线站点的词表、复习窗口与当日图片。默认不会调用模型。候选程序使用指定的 DeepSeek 与 Flare，独立于旧的 Sunburst 补图工具。可选的真实生成和提交阶段需另行核准。详见[迁移与回滚手册](goals/20270101-cet6-cloud.md)。
+
 ## 每天 11 点自动发布
 
 macOS 安装（重复运行不会重复注册）：

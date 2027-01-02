@@ -1,0 +1,16 @@
+[Unit]
+Description=CET-6 Daily 20-Word Cloud Generator and Publisher
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=cet6-cloud
+Group=cet6-cloud
+Environment=TZ=Asia/Shanghai
+Environment=PATH=/opt/cet6-cloud/node_modules/.bin:/usr/local/bin:/usr/bin:/bin
+EnvironmentFile=/etc/cet6-cloud/secrets.env
+ExecStart=/usr/bin/python3 -B /opt/cet6-cloud/current/backend/scripts/cet6_daily_run.py run --confirm-cost
+UMask=0077
+MemoryMax=768M
+TimeoutStartSec=1200
