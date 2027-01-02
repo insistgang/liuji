@@ -14,9 +14,9 @@ HEADING = re.compile(r'^(?:\*\*(\d+)\.\s+([^*]+)\*\*\s*(.*)|###\s+(\d+)\.\s+(.+)
 PHONETIC = re.compile(r'/[^/\n\s][^/\n]*/')
 
 
-def parse_lesson(path: Path) -> dict:
-    text = path.read_text(encoding='utf-8')
-    date = path.name[:10]
+def parse_lesson_text(text: str, filename: str) -> tuple[list[dict], str]:
+    """Parse without touching the filesystem, also used for isolated cloud checks."""
+    date = filename[:10]
     words = []
     current = None
     group = ''
@@ -70,11 +70,18 @@ def parse_lesson(path: Path) -> dict:
     if current:
         words.append(current)
     if len(words) != 20 or any(not w['definition_cn'] or not w['phonetic'] for w in words):
-        raise ValueError(f'{path.name}: invalid lesson ({len(words)} words)')
-    image = ''
+        raise ValueError(f'{filename}: invalid lesson ({len(words)} words)')
     ref = re.search(r'!\[[^]]*\]\(\.\./场景配图/([^)]+)\)', text)
-    if ref:
-        image_source = SOURCE / '场景配图' / ref[1]
+    return words, ref[1] if ref else ''
+
+
+def parse_lesson(path: Path) -> dict:
+    text = path.read_text(encoding='utf-8')
+    date = path.name[:10]
+    words, name = parse_lesson_text(text, path.name)
+    image = ''
+    if name:
+        image_source = SOURCE / '场景配图' / name
         if not image_source.is_file():
             raise FileNotFoundError(image_source)
         image = 'images/daily/' + image_source.name

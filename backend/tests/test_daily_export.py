@@ -10,6 +10,20 @@ spec.loader.exec_module(export)
 
 
 class DailyExportTests(unittest.TestCase):
+    def test_in_memory_parser_matches_file_export(self):
+        path = max((export.SOURCE / '历期词表').glob('*.md'))
+        text = path.read_text(encoding='utf-8')
+        words, name = export.parse_lesson_text(text, path.name)
+        with tempfile.TemporaryDirectory() as directory:
+            original = export.PUBLIC
+            export.PUBLIC = Path(directory)
+            try:
+                actual = export.parse_lesson(path)
+            finally:
+                export.PUBLIC = original
+        self.assertEqual(words, actual['words'])
+        self.assertEqual(name, Path(actual['image']).name)
+
     def test_every_source_lesson_keeps_twenty_complete_words_and_source(self):
         paths = sorted((export.SOURCE / '历期词表').glob('*.md'))
         self.assertTrue(paths)
