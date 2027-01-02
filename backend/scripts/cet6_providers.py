@@ -15,10 +15,10 @@ import zlib
 from pathlib import Path
 
 from cet6_github import transfer
-from cet6_lesson import IMAGE_MODEL, MODEL
+from cet6_lesson import FALLBACK_MODEL, IMAGE_MODEL, MODEL
 from generate_daily_images import BASE_URL
 
-ALLOWED_MODELS = {MODEL, MODEL + '-free'}
+ALLOWED_MODELS = {MODEL, MODEL + '-free', FALLBACK_MODEL}
 
 
 def check_png(data: bytes) -> tuple[int, int]:
@@ -72,8 +72,9 @@ def check_png(data: bytes) -> tuple[int, int]:
     raise ValueError('PNG 缺少结束标记')
 
 
-def parse_response(stream: str) -> tuple[dict, dict]:
+def parse_response(stream: str, *, expected_model: str = MODEL) -> tuple[dict, dict]:
     """Require the actual model. A missing credit count is unknown, never free."""
+    allowed = {expected_model, expected_model + '-free'} if expected_model == MODEL else {expected_model}
     models, observed, results = set(), set(), []
     final_usage = {}
     for line in stream.splitlines():
@@ -104,7 +105,7 @@ def parse_response(stream: str) -> tuple[dict, dict]:
             results.append(event)
     if len(results) != 1 or results[0].get('is_error') or results[0].get('subtype') != 'success':
         raise RuntimeError('腾讯返回的结果不完整，请核对用量')
-    if not observed or not observed.issubset(ALLOWED_MODELS) or not models.issubset(ALLOWED_MODELS):
+    if not observed or not observed.issubset(allowed) or not models.issubset(allowed):
         raise RuntimeError('没有确认使用指定的 DeepSeek 模型')
     result = results[0].get('result')
     if not isinstance(result, str) or len(result) > 160_000:
@@ -122,13 +123,10 @@ def parse_response(stream: str) -> tuple[dict, dict]:
         or amount < 0
     ):
         amount = None
-    return json.loads(cleaned), {'model': MODEL, 'credits': amount}
+    return json.loads(cleaned), {'model': expected_model, 'credits': amount}
 
 
-def generate_text(prompt: str, key: str) -> tuple[dict, dict]:
-    binary = shutil.which('codebuddy-lowmem')
-    if not key or not binary:
-        raise RuntimeError('需要独立腾讯授权及已核准的 CLI')
+def _invoke_cli(binary: str, model: str, prompt: str, key: str) -> subprocess.CompletedProcess[str]:
     # Fresh working directory avoids the Mac user profile, project plugins and other keys.
     with tempfile.TemporaryDirectory(prefix='cet6-run-') as scratch:
         env = {
@@ -144,7 +142,7 @@ def generate_text(prompt: str, key: str) -> tuple[dict, dict]:
             binary,
             '-p',
             '--model',
-            MODEL,
+            model,
             '--tools',
             '',
             '--strict-mcp-config',
@@ -157,7 +155,7 @@ def generate_text(prompt: str, key: str) -> tuple[dict, dict]:
             'stream-json',
         ]
         try:
-            r = subprocess.run(
+            return subprocess.run(
                 argv,
                 env=env,
                 cwd=scratch,
@@ -168,10 +166,51 @@ def generate_text(prompt: str, key: str) -> tuple[dict, dict]:
             )
         except (OSError, subprocess.TimeoutExpired, UnicodeError):
             raise RuntimeError('腾讯请求状态未知，请先核对积分明细') from None
-    if r.returncode:
+
+
+def _zero_billed_failure(stream: str) -> bool:
+    """Allow fallback only when the failed free-tier call definitely billed 0 credits."""
+    billed = 0.0
+    saw_error = False
+    for line in stream.splitlines():
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get('type') == 'error' or (event.get('type') == 'result' and event.get('is_error')):
+            saw_error = True
+        usage = (event.get('_meta') or {}).get('codebuddy.ai/turnUsage') or {}
+        total = usage.get('total') or {}
+        if total.get('creditStatus') == 'known' and isinstance(total.get('credits'), (int, float)):
+            billed = max(billed, float(total['credits']))
+    return saw_error and billed == 0.0
+
+
+def generate_text(
+    prompt: str, key: str, *, fallback_model: str | None = None
+) -> tuple[dict, dict]:
+    binary = shutil.which('codebuddy-lowmem')
+    if not key or not binary:
+        raise RuntimeError('需要独立腾讯授权及已核准的 CLI')
+    r = _invoke_cli(binary, MODEL, prompt, key)
+    if r.returncode == 0:
+        try:
+            return parse_response(r.stdout, expected_model=MODEL)
+        except RuntimeError:
+            if not (fallback_model and _zero_billed_failure(r.stdout)):
+                raise
+        except (KeyError, TypeError, AttributeError, ValueError):
+            raise ValueError('未取得有效的课件 JSON，请核对 CLI 结果和用量') from None
+    elif not (fallback_model and _zero_billed_failure(r.stdout)):
         raise RuntimeError('腾讯 CLI 未成功，需人工核对授权和积分；未再次提交')
+
+    r2 = _invoke_cli(binary, fallback_model, prompt, key)
+    if r2.returncode:
+        raise RuntimeError('腾讯 CLI 兜底模型未成功，需人工核对授权和积分；未再次提交')
     try:
-        return parse_response(r.stdout)
+        return parse_response(r2.stdout, expected_model=fallback_model)
     except (KeyError, TypeError, AttributeError, ValueError):
         raise ValueError('未取得有效的课件 JSON，请核对 CLI 结果和用量') from None
 

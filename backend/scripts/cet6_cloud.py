@@ -108,8 +108,11 @@ def _can_charge(client, book, key, confirm_cost):
         raise ValueError('仓库已变化，未提交请求')
 
 
-def _text(folder, day, book, client, tencent, confirm_cost, *, probe=False):
+def _text(
+    folder, day, book, client, tencent, confirm_cost, *, probe=False, fallback_model=None
+):
     output = folder / ('probe.json' if probe else 'draft.json')
+    allowed_models = {lesson.MODEL, lesson.FALLBACK_MODEL} if fallback_model else {lesson.MODEL}
     if not output.exists():
         _can_charge(client, book, tencent, confirm_cost)
         if not shutil.which('codebuddy-lowmem'):
@@ -120,8 +123,11 @@ def _text(folder, day, book, client, tencent, confirm_cost, *, probe=False):
             else lesson.text_prompt(book.pool(day), day)
         )
         claim(folder, 'probe' if probe else 'text', lesson.MODEL)
-        data, meta = providers.generate_text(prompt, tencent)
-        if meta.get('model') != lesson.MODEL:
+        if fallback_model:
+            data, meta = providers.generate_text(prompt, tencent, fallback_model=fallback_model)
+        else:
+            data, meta = providers.generate_text(prompt, tencent)
+        if meta.get('model') not in allowed_models:
             raise ValueError('模型不匹配')
         if probe:
             if data != {'ok': True}:
@@ -141,7 +147,7 @@ def _read_draft(folder, book, day):
     record = json.loads(raw)
     draft = record['payload']
     usage = record['usage']
-    if usage.get('model') != lesson.MODEL or usage.get('credits') is None:
+    if usage.get('model') not in (lesson.MODEL, lesson.FALLBACK_MODEL) or usage.get('credits') is None:
         raise ValueError('尚未核准腾讯返回的模型和积分，停止后续操作')
     lesson.validate(draft, set(book.pool(day)))
     return draft, usage['credits']
@@ -159,6 +165,7 @@ def execute(
     approve=None,
     base=None,
     head=None,
+    fallback_model=None,
 ):
     gh.lesson_path(day)
     if action != 'replay' and (base or head):
@@ -185,7 +192,15 @@ def execute(
         sources = {p: book.snap.files[p] for p in (gh.INDEX, gh.REVIEW, gh.VOCAB)}
         match(folder / 'inputs.json', encoded(sources))
         if action == 'text':
-            return _text(folder, day, book, client, tencent, confirm_cost)
+            return _text(
+                folder,
+                day,
+                book,
+                client,
+                tencent,
+                confirm_cost,
+                fallback_model=fallback_model,
+            )
         draft, credits = _read_draft(folder, book, day)
         image_path = folder / 'scene.png'
         if action == 'image' and not image_path.exists():

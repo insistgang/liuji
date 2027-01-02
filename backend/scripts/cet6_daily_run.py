@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import cet6_cloud as cloud
 import cet6_github as gh
+import cet6_lesson as lesson
 
 BJT = ZoneInfo('Asia/Shanghai')
 
@@ -68,7 +69,13 @@ def run_daily(
         }
 
     text_res = cloud.execute(
-        client, 'text', day, state_dir, tencent=tencent, confirm_cost=confirm_cost
+        client,
+        'text',
+        day,
+        state_dir,
+        tencent=tencent,
+        confirm_cost=confirm_cost,
+        fallback_model=lesson.FALLBACK_MODEL,
     )
     if text_res.get('skipped'):
         return text_res

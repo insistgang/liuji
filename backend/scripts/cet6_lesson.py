@@ -8,6 +8,7 @@ from datetime import date
 from hashlib import sha256
 
 MODEL = 'deepseek-v4.1-flash'
+FALLBACK_MODEL = 'deepseek-v4.1-flash-paid'
 IMAGE_MODEL = 'gpt-image-2.5-flare'
 FIELDS = (
     'word',

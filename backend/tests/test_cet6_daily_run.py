@@ -135,6 +135,48 @@ class DailyRunTests(unittest.TestCase):
             self.assertIn(f'{day}-每日英语单词20个.md', log)
             self.assertIn('gpt-image-2.5-flare-20270101-', log)
 
+    def test_free_tier_zero_billed_error_falls_back_to_paid(self):
+        err_stream = json.dumps(
+            {
+                'type': 'result',
+                'subtype': 'error_during_execution',
+                'is_error': True,
+                '_meta': {'codebuddy.ai/turnUsage': {'total': {'credits': 0, 'creditStatus': 'known'}}},
+            }
+        )
+        ok_stream = transcript(model=lesson.FALLBACK_MODEL, value='{"ok":true}')
+        calls = []
+
+        def fake_run(argv, **kw):
+            calls.append(argv[argv.index('--model') + 1])
+            if len(calls) == 1:
+                return subprocess.CompletedProcess(argv, 0, err_stream, '')
+            return subprocess.CompletedProcess(argv, 0, ok_stream, '')
+
+        with (
+            patch.object(providers.shutil, 'which', return_value='/stub/cli'),
+            patch.object(providers.subprocess, 'run', fake_run),
+        ):
+            data, meta = providers.generate_text(
+                'prompt', 'key', fallback_model=lesson.FALLBACK_MODEL
+            )
+        self.assertEqual(calls, [lesson.MODEL, lesson.FALLBACK_MODEL])
+        self.assertEqual(data, {'ok': True})
+        self.assertEqual(meta['model'], lesson.FALLBACK_MODEL)
+
+    def test_timeout_does_not_fallback(self):
+        with (
+            patch.object(providers.shutil, 'which', return_value='/stub/cli'),
+            patch.object(
+                providers.subprocess,
+                'run',
+                side_effect=subprocess.TimeoutExpired(['cli'], 720),
+            ) as mocked,
+        ):
+            with self.assertRaises(RuntimeError):
+                providers.generate_text('prompt', 'key', fallback_model=lesson.FALLBACK_MODEL)
+        self.assertEqual(mocked.call_count, 1)
+
 
 if __name__ == '__main__':
     unittest.main()
